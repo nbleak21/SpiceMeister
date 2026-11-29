@@ -11,11 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pin per-version runners: 3.8 is EOL and no longer available on
-        # ubuntu-latest (26.04), so run it on 22.04 which still ships it.
+        # 3.8 is EOL and not provided on ubuntu-latest (26.04). Pin it to
+        # 24.04, which still ships 3.8 AND a recent-enough ngspice for the
+        # round-trip validation tests (22.04's ngspice v36 is too old and
+        # yields "no probe values produced").
         include:
           - python-version: "3.8"
-            os: ubuntu-22.04
+            os: ubuntu-24.04
           - python-version: "3.11"
             os: ubuntu-latest
           - python-version: "3.13"
