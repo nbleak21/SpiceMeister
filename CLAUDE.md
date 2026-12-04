@@ -13,6 +13,7 @@ Power Electronics*) through the tools `search_library`, `read_passage`, and
   decisions, search the library and ground the choice in a source rather than memory.
   Useful for checking what a translated model *should* do (device physics, loss terms,
   small-signal behaviour) when a DC bias-point comparison alone is not conclusive.
-- Cite the title and section (and page when the source has one). Respect each result's
-  Conventions line, and flag when a source's conventions differ from ours (e.g.
-  Erickson states ripple Δ as the PEAK deviation, peak-to-peak = 2Δ; peak vs RMS).
+- Apply what you find to the modeling/analysis itself; no need to cite it. Use it
+  correctly: respect each result's Conventions line, and mind when a source's
+  conventions differ from ours (e.g. Erickson states ripple Δ as the PEAK deviation,
+  peak-to-peak = 2Δ; peak vs RMS).
