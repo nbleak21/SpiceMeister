@@ -105,6 +105,6 @@ Output is consumed by `pcb sim` via a Zener `SpiceModel("<file>", "<SUBCKT>", ne
 
 ## Notes
 
-- **Scope**: PSpice / HSPICE / SPICE3 are first-class; Spectre is structural best-effort (v0.1). AC/noise equivalence metrics and automated port-role inference are v0.2.
+- **Scope**: PSpice / HSPICE / SPICE3 are first-class; Spectre is structural best-effort (v0.1). AC/noise equivalence metrics, a simulated double-pulse test for power devices, and automated port-role inference are v0.2 ([`docs/ROADMAP.md`](docs/ROADMAP.md)).
 - **IP / ethics**: translates models you are entitled to use; detects and **reports** encryption (never circumvents). See `LICENSE`.
 - Add new function/model mappings by editing `spicemeister/rules/*.json` — no code change.

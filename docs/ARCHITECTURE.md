@@ -86,7 +86,8 @@ behaviour outside the region the chosen bias reaches, nor later subcircuits in a
 multi-model library (those are flagged for separate validation). A probe below
 `max(unit-floor, abs_tol)` is treated as numerical noise — not "material" — so a
 sub-nanoamp current can never pass on relative agreement alone; material probes
-must agree *relatively*. AC/transient equivalence is v0.2. The reference run uses
+must agree *relatively*. AC/transient equivalence is v0.2, including a simulated
+double-pulse test for power devices ([ROADMAP.md](ROADMAP.md)). The reference run uses
 ngspice's `psa`/`hsa` emulation, which is imperfect (see `DIALECTS.md` →
 *Validator oracle caveats*).
 

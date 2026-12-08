@@ -6,7 +6,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Planned (v0.2)
+### Planned (v0.2) — see [docs/ROADMAP.md](docs/ROADMAP.md)
+- Simulated double-pulse test (DPT) for power semiconductors: dynamic equivalence of
+  switching energies, overshoot, ringing and reverse recovery between the source and
+  translated models, plus a measurement mode that takes circuit parasitics as inputs.
 - AC / transient / noise equivalence metrics (current validation is a DC operating
   point only).
 - Automated port-role inference.
