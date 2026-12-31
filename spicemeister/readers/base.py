@@ -84,6 +84,32 @@ def merge_eq(tokens: List[str]) -> List[str]:
     return out
 
 
+_TABLE_GROUP = re.compile(r"\(([^)]*)\)")
+
+
+def parse_table_pairs(body: str) -> List[Tuple[str, str]]:
+    """Parse TABLE breakpoints written as ``(x,y)`` or ``(x y)``.
+
+    PSpice typically writes comma-separated pairs. Some vendor capacitance
+    tables write the same parenthesized pairs with a space and no comma.
+    """
+    pairs: List[Tuple[str, str]] = []
+    for inner in _TABLE_GROUP.findall(body):
+        inner = inner.strip()
+        if not inner:
+            continue
+        if "," in inner:
+            x, _, y = inner.partition(",")
+            x, y = x.strip(), y.strip()
+            if x and y:
+                pairs.append((x, y))
+            continue
+        parts = inner.split()
+        if len(parts) == 2:
+            pairs.append((parts[0], parts[1]))
+    return pairs
+
+
 def strip_delims(tok: str) -> Tuple[str, bool]:
     """Strip an outer {...} or '...' / "..." wrapper. Returns (inner, was_expr)."""
     t = tok.strip()
@@ -107,6 +133,58 @@ def parse_kv(fields: List[str]) -> "OrderedDict[str, ir.Expr]":
             continue
         k, v = f.split("=", 1)
         out[k.strip()] = as_expr(v)
+    return out
+
+
+def _eq_at_depth0(tok: str) -> int:
+    """Index of the first ``=`` outside ``{}`` / ``()`` / quotes, or ``-1``."""
+    depth = 0
+    quote = None
+    for i, c in enumerate(tok):
+        if quote:
+            if c == quote:
+                quote = None
+            continue
+        if c in "'\"":
+            quote = c
+            continue
+        if c in "{(":
+            depth += 1
+            continue
+        if c in "})":
+            depth = max(0, depth - 1)
+            continue
+        if c == "=" and depth == 0:
+            return i
+    return -1
+
+
+def parse_param_items(fields: List[str]) -> "OrderedDict[str, ir.Expr]":
+    """Parse ``.param`` assignments.
+
+    Accepts ``name=value`` and PSpice ``name value`` (no equals). Mixed cards
+    are allowed. Callers should run :func:`merge_eq` first so ``name = value``
+    is already joined.
+    """
+    out: "OrderedDict[str, ir.Expr]" = OrderedDict()
+    i = 0
+    n = len(fields)
+    while i < n:
+        tok = fields[i]
+        eq = _eq_at_depth0(tok)
+        if eq >= 0:
+            key, val = tok[:eq], tok[eq + 1:]
+            if key.strip():
+                out[key.strip()] = as_expr(val)
+            i += 1
+            continue
+        # Space-separated ``name value``. The value may itself contain ``=``
+        # inside braces, e.g. ``.PARAM gain {a=1}``.
+        if i + 1 < n and _eq_at_depth0(fields[i + 1]) < 0:
+            out[tok.strip()] = as_expr(fields[i + 1])
+            i += 2
+            continue
+        i += 1
     return out
 
 
@@ -219,7 +297,11 @@ class BaseReader:
         if head == ".model":
             return self._parse_model(ll, fields)
         if head == ".param":
-            items = parse_kv(merge_eq(fields[1:]))
+            merged = merge_eq(fields[1:])
+            items = parse_param_items(merged)
+            if merged and not items:
+                self.netlist.warn(
+                    f"line {ll.no}: .param with no name=value assignments")
             return ir.ParamCard(lineno=ll.no, items=items, comment=ll.comment)
         if head == ".func":
             return self._parse_func(ll, rest)
@@ -334,30 +416,24 @@ class BaseReader:
         # --- E / G ---------------------------------------------------------
         default_kind = "V" if dev == "E" else "I"
 
-        # TABLE: Exxx n+ n- TABLE {ctrl} = (x,y)(x,y)...
+        # TABLE forms accepted:
+        #   E n+ n- TABLE {ctrl} = (x,y)...     classic PSpice
+        #   E n+ n- TABLE={ctrl} (x,y)...       ST / OrCAD compact form
+        #   E n+ n- TABLE {ctrl} (x,y)...       no second '='
         # ``\b`` after TABLE so a control node merely starting with "table"
         # (e.g. ``tableref``) is not mistaken for the keyword.
-        mt = re.match(r"\S+\s+(\S+)\s+(\S+)\s+TABLE\b\s*(\{[^}]*\}|'[^']*'|\S+)\s*=\s*(.*)$",
-                      text, re.I | re.S)
-        if mt:
-            np_, nn = mt.group(1), mt.group(2)
-            ctrl_inner, _ = strip_delims(mt.group(3).strip())
-            pairs = re.findall(r"\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)", mt.group(4))
-            table = [(ir.Expr(strip_delims(x)[0]), ir.Expr(strip_delims(y)[0]))
-                     for x, y in pairs]
-            beh = ir.Behavioral(kind="table", out=[np_, nn], out_kind=default_kind,
-                                expr=ir.Expr(ctrl_inner), table=table)
-            return ir.InstanceCard(lineno=ll.no, refdes=refdes, dev=dev,
-                                   pos=[np_, nn], behavioral=beh, comment=ll.comment)
+        table_card = self._parse_table_source(ll, fields0, default_kind)
+        if table_card is not None:
+            return table_card
 
-        # VALUE / VOL / CUR = {expr}
-        # ``\b`` + a required ``=`` so a plain VCVS/VCCS whose control node
-        # starts with these letters (e.g. ``E1 out 0 curr 0 2``, node "curr")
-        # is NOT misread as a behavioural source — that silently turned a linear
-        # controlled source into a B-source with a garbage expression.
-        mv = re.match(r"\S+\s+(\S+)\s+(\S+)\s+(VALUE|VOL|CUR)\b\s*=\s*(.*)$",
+        # VALUE / VOL / CUR [=] {expr}
+        # ``\b`` so a plain VCVS/VCCS whose control node starts with these
+        # letters (e.g. ``E1 out 0 curr 0 2``, node "curr") is NOT misread as
+        # a behavioural source. The ``=`` is optional: some vendor libraries
+        # write ``VALUE {expr}``.
+        mv = re.match(r"\S+\s+(\S+)\s+(\S+)\s+(VALUE|VOL|CUR)\b\s*=?\s*(.*)$",
                       text, re.I | re.S)
-        if mv:
+        if mv and mv.group(4).strip():
             np_, nn = mv.group(1), mv.group(2)
             key = mv.group(3).upper()
             out_kind = "I" if key == "CUR" else ("V" if key == "VOL" else default_kind)
@@ -383,3 +459,49 @@ class BaseReader:
 
         # linear VCVS/VCCS: Exxx out+ out- in+ in- gain  -> keep as generic
         return None
+
+    def _parse_table_source(self, ll: LLine, fields0: List[str],
+                            default_kind: str) -> Optional[ir.InstanceCard]:
+        """Parse E/G TABLE sources, including ``TABLE={ctrl} (x,y)``."""
+        if len(fields0) < 4:
+            return None
+        tok = fields0[3]
+        up = tok.upper()
+        if not (up == "TABLE" or up.startswith("TABLE=")
+                or up.startswith("TABLE{") or up.startswith("TABLE'")):
+            return None
+        refdes = fields0[0]
+        np_, nn = fields0[1], fields0[2]
+        rest = list(fields0[4:])
+        ctrl_tok = ""
+        if "=" in tok:
+            ctrl_tok = tok.split("=", 1)[1]
+        elif up.startswith("TABLE") and len(tok) > 5:
+            ctrl_tok = tok[5:]
+        if not ctrl_tok:
+            if rest and rest[0] == "=":
+                rest = rest[1:]
+            if rest:
+                nxt = rest.pop(0)
+                if nxt.startswith("="):
+                    nxt = nxt[1:]
+                    if not nxt and rest:
+                        nxt = rest.pop(0)
+                ctrl_tok = nxt
+        if rest and rest[0] == "=":
+            rest = rest[1:]
+        elif rest and rest[0].startswith("="):
+            rest[0] = rest[0][1:]
+            if not rest[0]:
+                rest = rest[1:]
+        ctrl_inner, _ = strip_delims(ctrl_tok.strip())
+        pairs = parse_table_pairs(" ".join(rest))
+        table = [(ir.Expr(strip_delims(x)[0]), ir.Expr(strip_delims(y)[0]))
+                 for x, y in pairs]
+        if not table:
+            self.netlist.warn(
+                f"{refdes}: TABLE is empty (no (x,y) or (x y) pairs) — writer emits 0")
+        beh = ir.Behavioral(kind="table", out=[np_, nn], out_kind=default_kind,
+                            expr=ir.Expr(ctrl_inner), table=table)
+        return ir.InstanceCard(lineno=ll.no, refdes=refdes, dev=fields0[0][0].upper(),
+                               pos=[np_, nn], behavioral=beh, comment=ll.comment)

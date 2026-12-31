@@ -17,8 +17,8 @@
     "why": "HSPICE pow(x,y) -> portable x**y"
   },
   "limit": {
-    "template": "max($1,min($2,$0))",
-    "why": "PSpice/LTspice LIMIT(x,lo,hi) clamp -> max/min, which is unambiguous in every ngspice mode (bare-ngspice limit() is not a 3-arg clamp) and in LTspice"
+    "template": "max(min($1,$2),min(max($1,$2),$0))",
+    "why": "PSpice/LTspice LIMIT(x,lo,hi) clamp -> max/min, order-insensitive in the bounds (PSpice, LTspice and ngspice all treat LIMIT(x,7.5,0) as clamp to [0,7.5]). max/min is unambiguous in every ngspice mode (bare-ngspice limit() is not a 3-arg clamp) and in LTspice"
   },
   "db": {
     "template": "20*log10(abs($0))",

@@ -6,10 +6,11 @@
     "pnp": "PNP"
   },
   "level_map": {
-    "nmos": {"49": "8", "53": "14", "54": "14"},
-    "pmos": {"49": "8", "53": "14", "54": "14"}
+    "nmos": {"7": "8", "49": "8", "53": "14", "54": "14"},
+    "pmos": {"7": "8", "49": "8", "53": "14", "54": "14"}
   },
   "level_names": {
+    "7": "PSpice BSIM3v3 (level 7)",
     "8": "BSIM3v3 (ngspice/LTspice level 8)",
     "14": "BSIM4 (ngspice/LTspice level 14)",
     "49": "HSPICE BSIM3 (level 49)",

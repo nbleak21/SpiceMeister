@@ -55,6 +55,33 @@ from ..core import ir
 _MODE = {"pspice": "psa", "hspice": "hsa", "ltspice": "ltpsa",
          "spice3": "spice3", "spectre": "", "ngspice": "", "": ""}
 
+# PSpice `.PARAM name value` (no equals). ngspice-47 rejects that form even in psa.
+_PARAM_LINE = re.compile(r"^(\s*\.param\s+)(\S+)(\s+)(.+)$", re.I)
+
+
+def normalize_pspice_params(text: str) -> str:
+    """Rewrite PSpice ``.PARAM name value`` cards to ``.PARAM name=value``.
+
+    ngspice cannot load the space form, including under ``psa``. Cards that
+    already use ``name=value`` are left unchanged. The rewrite is for the
+    ngspice oracle only; cached vendor files are not modified.
+    """
+    out: List[str] = []
+    for line in text.splitlines(True):
+        ending = ""
+        body = line
+        if body.endswith("\r\n"):
+            ending = "\r\n"
+            body = body[:-2]
+        elif body.endswith("\n"):
+            ending = "\n"
+            body = body[:-1]
+        m = _PARAM_LINE.match(body)
+        if m and "=" not in m.group(2) and not m.group(4).lstrip().startswith("="):
+            body = f"{m.group(1)}{m.group(2)}={m.group(4).lstrip()}"
+        out.append(body + ending)
+    return "".join(out)
+
 _VAL = re.compile(r"^\s*([a-zA-Z0-9_().,@#]+)\s*=\s*([-+0-9.eE]+)\s*$")
 
 # Phrases that mean ngspice actually ABORTED (as opposed to a recoverable
@@ -159,12 +186,24 @@ def _first_error(out: str) -> str:
 
 
 def _first_subckt(text: str, dialect: str) -> Optional[ir.SubcktCard]:
+    return _named_subckt(text, dialect, "")
+
+
+def _named_subckt(text: str, dialect: str, name: str = "") -> Optional[ir.SubcktCard]:
     try:
         nl = readers.read(text, dialect=dialect)
     except Exception:
         return None
     subs = nl.subckts()
-    return subs[0] if subs else None
+    if not subs:
+        return None
+    if not name:
+        return subs[0]
+    want = name.lower()
+    for sub in subs:
+        if sub.name.lower() == want:
+            return sub
+    return None
 
 
 def _internal_nodes(sub: ir.SubcktCard, limit: int = 40) -> List[str]:
@@ -200,12 +239,16 @@ def _default_bias(i: int) -> float:
 
 
 def _bench(sub: ir.SubcktCard, model_text: str, ports: Dict[str, float],
-           rseries: float = 1000.0) -> Tuple[str, List[str]]:
+           rseries: float = 1000.0, temp_c: Optional[float] = None) -> Tuple[str, List[str]]:
     terms = sub.nodes
     inst_nodes = " ".join(f"t{i}" for i in range(len(terms)))
-    body = "\n".join(l for l in model_text.splitlines() if l.strip().lower() != ".end")
-    lines = ["* SpiceMeister validation bench", "", body, "",
-             f"X1 {inst_nodes} {sub.name}"]
+    body = "\n".join(l for l in normalize_pspice_params(model_text).splitlines()
+                     if l.strip().lower() != ".end")
+    lines = ["* SpiceMeister validation bench", ""]
+    if temp_c is not None:
+        lines.append(f".temp {temp_c}")
+        lines.append("")
+    lines += [body, "", f"X1 {inst_nodes} {sub.name}"]
     probes: List[str] = []
     for i, term in enumerate(terms):
         v = ports.get(term, ports.get(f"t{i}", _default_bias(i)))
@@ -320,7 +363,8 @@ def _model_bench(model_text: str, card: ir.ModelCard,
     Returns the deck and [(probe, human label)] pairs.
     """
     letter, terms, ac_i = _PRIMITIVES[card.mtype.upper()]
-    body = "\n".join(l for l in model_text.splitlines() if l.strip().lower() != ".end")
+    body = "\n".join(l for l in normalize_pspice_params(model_text).splitlines()
+                     if l.strip().lower() != ".end")
     wrap = f"smv_{re.sub(r'[^a-z0-9_]', '_', card.name.lower())}"
     lines = ["* SpiceMeister .model validation bench", "", body, "",
              f".subckt {wrap} {' '.join(terms)}",
@@ -478,7 +522,8 @@ def _validate_models(source_text: str, translated_text: str, source_dialect: str
 def validate(source_text: str, translated_text: str, source_dialect: str = "auto",
              translated_profile: str = "ltspice", ports: Optional[Dict[str, float]] = None,
              abs_tol: float = 1e-9, rel_tol: float = 1e-4,
-             timeout: float = 60.0) -> ValidationResult:
+             timeout: float = 60.0, subckt: str = "",
+             temp_c: Optional[float] = None) -> ValidationResult:
     ports = ports or {}
     if not ngspice_available():
         return ValidationResult("skipped", messages=["ngspice not found on PATH"])
@@ -487,7 +532,12 @@ def validate(source_text: str, translated_text: str, source_dialect: str = "auto
         from ..core.dialect import detect
         source_dialect = detect(source_text).dialect
 
-    sub = _first_subckt(translated_text, "spice3")
+    sub = _named_subckt(translated_text, "spice3", subckt)
+    if subckt and sub is None:
+        return ValidationResult(
+            "error",
+            messages=[f"translated library has no .subckt named {subckt}"],
+        )
     if sub is None:
         model_res = _validate_models(source_text, translated_text, source_dialect,
                                      translated_profile, ports, abs_tol, rel_tol, timeout)
@@ -529,12 +579,12 @@ def validate(source_text: str, translated_text: str, source_dialect: str = "auto
             f"('{sub.name}') was benched — validate the others separately.")
 
     mode_t = _MODE.get(translated_profile, "ltpsa")
-    deck_t, probes = _bench(sub, translated_text, ports)
+    deck_t, probes = _bench(sub, translated_text, ports, temp_c=temp_c)
     tr = _run_ngspice(deck_t, mode_t, timeout)
 
-    sub_src = _first_subckt(source_text, source_dialect) or sub
+    sub_src = _named_subckt(source_text, source_dialect, subckt or sub.name) or sub
     mode_s = _MODE.get(source_dialect, "")
-    deck_s, _ = _bench(sub_src, source_text, ports)
+    deck_s, _ = _bench(sub_src, source_text, ports, temp_c=temp_c)
     sr = _run_ngspice(deck_s, mode_s, timeout)
 
     res = ValidationResult(status="", subckt=sub.name,

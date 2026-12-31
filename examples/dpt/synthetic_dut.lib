@@ -1,0 +1,10 @@
+* Shareable synthetic DUT for the SpiceMeister double-pulse bench.
+* LEVEL=1 NMOS plus explicit linear capacitances. Not a vendor model.
+* Terminals: D G S
+.subckt SYNDUT D G S
+M1 D G S S SYNFET
+.model SYNFET NMOS(LEVEL=1 VTO=2.5 KP=20 RD=10m RS=10m)
+CGS G S 800p
+CGD G D 40p
+CDS D S 250p
+.ends

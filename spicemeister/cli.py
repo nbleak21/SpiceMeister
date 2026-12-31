@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SpiceMeister command-line interface.
 
-Subcommands: detect, translate, validate, inspect, scan, batch.
+Subcommands: detect, translate, validate, inspect, scan, batch, dpt.
 """
 
 from __future__ import annotations
@@ -173,6 +173,87 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def _parse_si(text: Optional[str], default: float) -> float:
+    if text is None or text == "":
+        return default
+    raw = text.strip().lower().replace("µ", "u")
+    suffixes = (
+        ("meg", 1e6), ("t", 1e12), ("g", 1e9), ("k", 1e3),
+        ("m", 1e-3), ("u", 1e-6), ("n", 1e-9), ("p", 1e-12), ("f", 1e-15),
+    )
+    for suf, scale in suffixes:
+        if raw.endswith(suf):
+            return float(raw[: -len(suf)]) * scale
+    return float(raw)
+
+
+def cmd_dpt(args) -> int:
+    from .validate import dpt as D
+    if not D.ngspice_available():
+        print("ngspice not found on PATH — cannot run the double-pulse bench.",
+              file=sys.stderr)
+        return 3
+    dut_text = ""
+    if args.dut:
+        dut_text = _read(args.dut)
+    upper_text = ""
+    if args.upper:
+        upper_text = _read(args.upper)
+    cfg = D.DptConfig(
+        v_bus=args.vbus,
+        i_test=args.itest,
+        l_load=_parse_si(args.lload, 15e-6),
+        v_on=args.von,
+        v_off=args.voff,
+        temp_c=args.temp,
+        t_max=_parse_si(args.tmax, 50e-12),
+        parasitics=D.Parasitics(
+            l_loop=_parse_si(args.lloop, 8e-9),
+            l_loop_source=_parse_si(args.lloop_source, 0.0),
+            l_cs=_parse_si(args.lcs, 0.0),
+            l_gate=_parse_si(args.lgate, 0.0),
+            r_g=args.rg,
+            r_shunt=_parse_si(args.rshunt, 10e-3),
+            l_shunt=_parse_si(args.lshunt, 0.0),
+            r_loop=_parse_si(args.rloop, 0.0),
+            r_loop_damp=_parse_si(args.rloop_damp, 0.0),
+            c_bus=_parse_si(args.cbus, 10e-6),
+            l_bus=_parse_si(args.lbus, 0.0),
+            kelvin=args.kelvin,
+        ),
+        dut_text=dut_text,
+        dut_subckt=args.dut_subckt,
+        upper_text=upper_text,
+        upper_subckt=args.upper_subckt,
+        upper_kind=args.upper_kind,
+        upper_tt=_parse_si(args.upper_tt, 0.0),
+        half_step=not args.no_half_step,
+        timeout=args.timeout,
+        ngbehavior=args.ngbehavior,
+        gmin=args.gmin,
+        cshunt=args.cshunt,
+        abstol=args.abstol,
+    )
+    if args.known_answers:
+        res = D.check_known_answers()
+    else:
+        res = D.run_dpt(cfg)
+    print(res.summary())
+    for msg in res.messages:
+        print(f"  note: {msg}")
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(D.result_json(res) + "\n")
+        print(f"[smeister] wrote {args.output}", file=sys.stderr)
+    elif args.json:
+        print(D.result_json(res))
+    if res.status == "pass":
+        return 0
+    if res.status == "skipped":
+        return 3
+    return 1
+
+
 def cmd_mcp(args) -> int:
     from .mcp.server import serve
     return serve()
@@ -272,6 +353,50 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--from", dest="from_dialect", **common_from)
     sp.add_argument("--profile", choices=["ltspice", "ngspice"], default="ltspice")
     sp.set_defaults(func=cmd_batch)
+
+    sp = sub.add_parser("dpt", help="run the clamped-inductive double-pulse bench")
+    sp.add_argument("--dut", help="DUT model file (default: shareable synthetic SYNDUT)")
+    sp.add_argument("--dut-subckt", default="SYNDUT")
+    sp.add_argument("--upper", help="upper-device model file (default: synthetic diode)")
+    sp.add_argument("--upper-subckt", default="SYNUPPER")
+    sp.add_argument("--upper-kind", choices=["diode", "ideal", "subckt", "fet"], default="diode")
+    sp.add_argument("--upper-tt", default="0", help="synthetic upper-diode transit time")
+    sp.add_argument("--vbus", type=float, default=50.0)
+    sp.add_argument("--itest", type=float, default=5.0)
+    sp.add_argument("--lload", default="15u")
+    sp.add_argument("--lloop", default="8n")
+    sp.add_argument("--lloop-source", default="0")
+    sp.add_argument("--lcs", default="0")
+    sp.add_argument("--lgate", default="0")
+    sp.add_argument("--rg", type=float, default=4.7)
+    sp.add_argument("--rshunt", default="10m")
+    sp.add_argument("--lshunt", default="0")
+    sp.add_argument("--rloop", default="0")
+    sp.add_argument("--rloop-damp", default="0",
+                    help="parallel damper across the drain-loop inductor")
+    sp.add_argument("--cbus", default="10u")
+    sp.add_argument("--lbus", default="0")
+    sp.add_argument("--von", type=float, default=10.0)
+    sp.add_argument("--voff", type=float, default=0.0)
+    sp.add_argument("--temp", type=float, default=25.0)
+    sp.add_argument("--tmax", default="50p")
+    sp.add_argument("--kelvin", action="store_true")
+    sp.add_argument("--no-half-step", action="store_true")
+    sp.add_argument("--known-answers", action="store_true",
+                    help="run ringing, energy, and Q_rr known-answer checks")
+    sp.add_argument("--timeout", type=float, default=60.0)
+    sp.add_argument("--gmin", type=float, default=None,
+                    help="optional .option gmin for stiff high-side FET runs")
+    sp.add_argument("--cshunt", type=float, default=None,
+                    help="optional .option cshunt for stiff high-side TABLE runs")
+    sp.add_argument("--abstol", type=float, default=None,
+                    help="optional .option abstol for stiff vendor charge networks")
+    sp.add_argument("--ngbehavior", default="",
+                    help="ngspice compatibility mode: psa (PSpice source), "
+                         "ltpsa (LTspice-profile translation), or empty for native")
+    sp.add_argument("-o", "--output", help="write JSON metrics to this path")
+    sp.add_argument("--json", action="store_true", help="print JSON metrics")
+    sp.set_defaults(func=cmd_dpt)
 
     sp = sub.add_parser("mcp", help="run the SpiceMeister MCP server over stdio")
     sp.set_defaults(func=cmd_mcp)

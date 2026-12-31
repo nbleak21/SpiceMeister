@@ -61,6 +61,8 @@ def _make_rewriter(fmap: Dict[str, dict], used: Dict[str, int], target: str):
 def apply(netlist: ir.Netlist, rules: dict, target: str) -> None:
     fmap = {k: v for k, v in rules["functions"].items() if not k.startswith("_")}
     used: Dict[str, int] = {}
+    temp_renames = 0
+    temp_name = "temper" if target == "ngspice" else "temp"
 
     for e in ir.walk_exprs(netlist):
         try:
@@ -74,7 +76,23 @@ def apply(netlist: ir.Netlist, rules: dict, target: str) -> None:
             tree = E.map_nodes(tree, rewriter)
             if E.unparse(tree) == before:
                 break
+        # PSpice/LTspice expose circuit temperature as TEMP/temp. Native
+        # ngspice names the same builtin ``temper``.
+        renamed = {"n": 0}
+
+        def rewrite_temp(node: E.Node) -> E.Node:
+            if isinstance(node, E.Ref) and node.name.lower() == "temp":
+                if node.name != temp_name:
+                    renamed["n"] += 1
+                    node.name = temp_name
+            return node
+
+        tree = E.map_nodes(tree, rewrite_temp)
+        temp_renames += renamed["n"]
         e.set_tree(tree)
+
+    if temp_renames:
+        netlist.log("functions", f"TEMP -> {temp_name} (x{temp_renames})")
 
     for name, count in sorted(used.items()):
         spec = fmap[name]

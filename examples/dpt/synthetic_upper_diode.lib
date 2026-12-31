@@ -1,0 +1,7 @@
+* Shareable synthetic upper freewheel diode for the SpiceMeister DPT bench.
+* Not a vendor model. TT is the reverse-recovery transit time.
+* Terminals: A K  (A = switch node, K = DC bus)
+.subckt SYNUPPER A K TT=0 RS=20m CJO=10p
+D1 A K SYNDIO
+.model SYNDIO D(Is=1e-14 Rs={RS} N=1.2 TT={TT} CJO={CJO})
+.ends

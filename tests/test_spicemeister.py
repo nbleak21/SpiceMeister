@@ -85,6 +85,126 @@ class TestReader(unittest.TestCase):
         self.assertTrue(any("r0" in t for t in texts))
         self.assertFalse(any("'" in t for t in texts))
 
+    def _one_table(self, src):
+        nl = readers.read(src, "pspice")
+        cards = [c for c in ir.walk_cards(nl)
+                 if isinstance(c, ir.InstanceCard) and c.behavioral
+                 and c.behavioral.kind == "table"]
+        self.assertEqual(len(cards), 1)
+        return cards[0], nl
+
+    def test_table_comma_separated_pairs(self):
+        src = "Et OUT 0 TABLE {V(IN)} = (-2,-1)(0,0)(2,1)\n"
+        card, _ = self._one_table(src)
+        pts = [(x.text, y.text) for x, y in card.behavioral.table]
+        self.assertEqual(pts, [("-2", "-1"), ("0", "0"), ("2", "1")])
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        self.assertIn("max(", out)
+        self.assertNotIn("V={0}", out.replace(" ", ""))
+
+    def test_table_space_separated_pairs(self):
+        src = "Et OUT 0 TABLE {V(IN)} = (-2 -1)(0 0)(2 1)\n"
+        card, _ = self._one_table(src)
+        pts = [(x.text, y.text) for x, y in card.behavioral.table]
+        self.assertEqual(pts, [("-2", "-1"), ("0", "0"), ("2", "1")])
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        self.assertIn("max(", out)
+        self.assertNotIn("V={0}", out.replace(" ", ""))
+
+    def test_empty_table_warns(self):
+        src = "Et OUT 0 TABLE {V(IN)} =\n"
+        r = pipeline.translate(src, from_dialect="pspice", banner=False)
+        self.assertTrue(any("TABLE" in w and "empty" in w.lower() for w in r.warnings),
+                        r.warnings)
+
+    def test_table_equals_brace_without_second_equals(self):
+        # Compact vendor form: TABLE={ctrl} then pairs, no '=' after the control.
+        src = "Et OUT 0 TABLE={V(IN)} (0,0) (1,2) (2,4)\n"
+        card, _ = self._one_table(src)
+        pts = [(x.text, y.text) for x, y in card.behavioral.table]
+        self.assertEqual(pts, [("0", "0"), ("1", "2"), ("2", "4")])
+        self.assertEqual(card.behavioral.expr.text, "V(IN)")
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        self.assertIn("max(", out)
+        self.assertNotIn("TABLE=", out.upper().replace(" ", ""))
+        self.assertNotRegex(out, r"(?i)\bE\w*\s+\S+\s+\S+\s+\(")
+
+    def test_pspice_temp_maps_to_ngspice_temper(self):
+        src = ".param tj={TEMP+10}\n"
+        ng = pipeline.translate(src, from_dialect="pspice", profile="ngspice",
+                                banner=False).output.lower().replace(" ", "")
+        lt = pipeline.translate(src, from_dialect="pspice", profile="ltspice",
+                                banner=False).output.lower().replace(" ", "")
+        self.assertIn("tj={temper+10}", ng)
+        self.assertNotIn("temp+", ng)
+        self.assertIn("tj={temp+10}", lt)
+
+    def test_value_without_equals(self):
+        src = ".SUBCKT S a b\nE1 b 0 VALUE {2*V(a)}\nG1 b 0 VALUE {V(a)/1k}\n.ENDS\n"
+        nl = readers.read(src, "pspice")
+        kinds = [c.behavioral.kind for c in ir.walk_cards(nl)
+                 if isinstance(c, ir.InstanceCard) and c.behavioral]
+        self.assertEqual(kinds, ["value", "value"])
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        compact = out.replace(" ", "")
+        self.assertIn("V={2*V(a)}", compact)
+        self.assertIn("I={V(a)/1k}", compact)
+        self.assertNotRegex(out, r"(?i)\bVALUE\s*\{")
+
+    def _param_items(self, src):
+        nl = readers.read(src, "pspice")
+        cards = [c for c in ir.walk_cards(nl) if isinstance(c, ir.ParamCard)]
+        self.assertEqual(len(cards), 1)
+        return {k.lower(): v.text for k, v in cards[0].items.items()}
+
+    def test_pspice_param_space_form(self):
+        # PSpice libraries often write `.PARAM name value` with no equals.
+        src = ".SUBCKT S a b\n.PARAM rload 1k\nR1 a b {rload}\n.ENDS\n"
+        items = self._param_items(src)
+        self.assertEqual(items.get("rload"), "1k")
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        compact = out.lower().replace(" ", "")
+        self.assertIn("rload=1k", compact)
+        self.assertNotRegex(out, r"(?im)^\s*\.param\s*$")
+
+    def test_pspice_param_equals_form(self):
+        src = ".PARAM rload=1k\n"
+        items = self._param_items(src)
+        self.assertEqual(items.get("rload"), "1k")
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        self.assertIn("rload=1k", out.lower().replace(" ", ""))
+
+    def test_normalize_pspice_params_for_ngspice(self):
+        src = ".PARAM pwidthP 6.55\n.PARAM pwidth {pwidthP*1e6}\n.PARAM rload=1k\n"
+        out = V.normalize_pspice_params(src)
+        self.assertIn(".PARAM pwidthP=6.55", out)
+        self.assertIn(".PARAM pwidth={pwidthP*1e6}", out)
+        self.assertIn(".PARAM rload=1k", out)
+        self.assertNotIn(".PARAM pwidthP 6.55", out)
+
+    def test_pspice_param_space_form_braced_expr(self):
+        src = ".PARAM scale {2*gain}\n"
+        items = self._param_items(src)
+        self.assertEqual(items.get("scale"), "2*gain")
+        out = pipeline.translate(src, from_dialect="pspice", banner=False).output
+        compact = out.lower().replace(" ", "")
+        self.assertIn("scale={2*gain}", compact)
+        self.assertNotRegex(out, r"(?im)^\s*\.param\s*$")
+
+    def test_pspice_param_mixed_forms_on_one_card(self):
+        src = ".PARAM a 1 b=2 c {3+4}\n"
+        items = self._param_items(src)
+        self.assertEqual(items.get("a"), "1")
+        self.assertEqual(items.get("b"), "2")
+        self.assertEqual(items.get("c"), "3+4")
+        out = pipeline.translate(src, from_dialect="pspice", profile="ngspice",
+                                 banner=False).output
+        compact = out.replace(" ", "")
+        self.assertIn("a=1", compact)
+        self.assertIn("b=2", compact)
+        self.assertIn("c={3+4}", compact)
+        self.assertNotRegex(out, r"(?im)^\s*\.PARAM\s*$")
+
 
 class TestTransforms(unittest.TestCase):
     def test_functions(self):
@@ -108,18 +228,40 @@ class TestTransforms(unittest.TestCase):
         self.assertIn("level=8", r.output.lower().replace(" ", ""))
         self.assertTrue(any("LEVEL" in w or "level" in w for w in r.warnings))
 
+    def test_pspice_bsim3_level7_remap_warns(self):
+        # PSpice numbers BSIM3v3 as LEVEL=7; LTspice and native ngspice use 8.
+        r = pipeline.translate(".model nm nmos level=7 vto=0.7\n", from_dialect="pspice")
+        self.assertIn("level=8", r.output.lower().replace(" ", ""))
+        self.assertNotIn("level=7", r.output.lower().replace(" ", ""))
+        self.assertTrue(any("LEVEL" in w or "level" in w for w in r.warnings))
+
     def test_micro_sign(self):
         r = pipeline.translate(".param c={4.7µ}\n", from_dialect="pspice")
         self.assertIn("4.7u", r.output)
         self.assertNotIn("µ", r.output)
 
     def test_limit_remap_to_minmax(self):
-        # LIMIT(x,lo,hi) -> max(lo,min(hi,x)): mode-independent clamp
+        # LIMIT(x,lo,hi) -> max(min(lo,hi),min(max(lo,hi),x)): mode-independent,
+        # order-insensitive clamp. Ordered bounds stay in the original case.
         r = pipeline.translate(".param y={LIMIT(x,-5,5)}\n", from_dialect="pspice")
         out = "".join(e.text for e in ir.walk_exprs(r.netlist)).replace(" ", "").lower()
-        self.assertIn("max(-5", out)
-        self.assertIn("min(5", out)
+        self.assertIn("max(min(-5,5)", out)
+        self.assertIn("min(max(-5,5)", out)
         self.assertNotIn("limit", out)
+
+    def test_limit_remap_reversed_bounds(self):
+        # Vendor LIMIT is order-insensitive: LIMIT(x,7.5,0) clamps to [0, 7.5].
+        # The old rewrite max(lo,min(hi,x)) turned LIMIT(0.1,7.5,0) into 7.5.
+        r = pipeline.translate(".param y={LIMIT(x,7.5,0)}\n", from_dialect="pspice")
+        out = "".join(e.text for e in ir.walk_exprs(r.netlist)).replace(" ", "").lower()
+        self.assertIn("max(min(7.5,0)", out)
+        self.assertIn("min(max(7.5,0)", out)
+        self.assertNotIn("limit", out)
+        expr_text = next(e.text for e in ir.walk_exprs(r.netlist))
+        clamp = lambda x: eval(expr_text, {"max": max, "min": min, "x": x})  # noqa: S307
+        self.assertAlmostEqual(clamp(0.1), 0.1)
+        self.assertAlmostEqual(clamp(-1.0), 0.0)
+        self.assertAlmostEqual(clamp(10.0), 7.5)
 
 
 class TestWriter(unittest.TestCase):

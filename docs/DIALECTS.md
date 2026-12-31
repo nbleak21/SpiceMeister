@@ -8,18 +8,21 @@
 | Concern | Source forms | LTspice/ngspice output |
 |---|---|---|
 | Expression delimiter | HSPICE `'expr'`, PSpice `{expr}` | `{expr}` (bare number unbraced) |
+| Parameter card | PSpice `.PARAM name value` or `.PARAM name=value` | `.param name=value` |
 | Signed power | PSpice `PWRS(x,y)` | `sgn(x)*abs(x)**y` |
 | Abs power | PSpice `PWR(x,y)` | `abs(x)**y` |
 | Unit step | PSpice `STP(x)` | `u(x)` |
 | Power fn | HSPICE `pow(x,y)` | `x**y` |
+| Clamp | PSpice/LTspice `LIMIT(x,lo,hi)` | `max(min(lo,hi), min(max(lo,hi), x))` (bounds order-insensitive) |
 | Decibels | HSPICE `db(x)` | `20*log10(abs(x))` |
-| Behavioural V | PSpice `E … VALUE={}`, HSPICE `E … VOL=''` | `B … V={…}` |
-| Behavioural I | PSpice `G … VALUE={}`, HSPICE `G … CUR=''` | `B … I={…}` |
-| Lookup table | `E/G … TABLE {c}=(x,y)…` | `B … V/I={` portable PWL via `max`/`min`; a repeated breakpoint `x` becomes a `u()` step `}` |
+| Behavioural V | PSpice `E … VALUE={}` or `VALUE {}`, HSPICE `E … VOL=''` | `B … V={…}` |
+| Behavioural I | PSpice `G … VALUE={}` or `VALUE {}`, HSPICE `G … CUR=''` | `B … I={…}` |
+| Lookup table | `E/G … TABLE {c}=(x,y)…` or `TABLE={c} (x,y)…` | `B … V/I={` portable PWL via `max`/`min`; a repeated breakpoint `x` becomes a `u()` step `}` |
 | Conditional | PSpice/HSPICE `IF(c,a,b)` | LTspice profile keeps `IF()`; ngspice profile emits `(c)?(a):(b)` (native ngspice has no `if()`) |
+| Circuit temperature | PSpice/LTspice `TEMP` / `temp` | LTspice profile keeps `temp`; ngspice profile emits `temper` |
 | Comments | `;`, `// …`, and `$ …` **in HSPICE/SPICE3 only** | `; …` |
 | Micro sign | `4.7µ` | `4.7u` |
-| MOSFET level | HSPICE `LEVEL=49/53/54` | `8`/`14` (**warns**; verify by simulation) |
+| MOSFET level | PSpice `LEVEL=7`, HSPICE `LEVEL=49/53/54` | `8`/`14` (**warns**; verify by simulation) |
 | Global nets | Spectre `gnd!` | `0` |
 
 ## Dialect-sensitive lexing
@@ -56,9 +59,11 @@ perfect stand-in for the real vendor simulator:
 Shared built-ins pass through unchanged: `abs sqrt sin cos tan exp ln log
 log10 int floor ceil min max if uramp u sgn ddt idt`. `log` is treated as
 natural log in all four dialects (no remap). `LIMIT(x,lo,hi)` **is** remapped to
-`max(lo,min(hi,x))`, because bare-ngspice `limit()` is not a 3-arg clamp (it is
-in LTspice and in ngspice's ps/lt compat modes, but max/min is correct in every
-mode). Add a vendor function by adding one entry to `rules/functions.json`.
+`max(min(lo,hi), min(max(lo,hi), x))`, because bare-ngspice `limit()` is not a
+3-arg clamp (it is in LTspice and in ngspice's ps/lt compat modes, but max/min
+is correct in every mode). The `min`/`max` of the two bounds makes the clamp
+order-insensitive, matching PSpice, LTspice and ngspice (`LIMIT(0.1,7.5,0)` =
+0.1). Add a vendor function by adding one entry to `rules/functions.json`.
 
 ## Passed through verbatim (with a warning)
 

@@ -37,7 +37,9 @@ _MARKERS: Dict[str, List[Tuple[re.Pattern, float, str]]] = {
     ],
     "pspice": [
         (re.compile(r"\bvalue\s*=\s*\{", re.I), 4.0, "VALUE={…} behavioral source"),
+        (re.compile(r"\bvalue\s*\{", re.I), 4.0, "VALUE {…} behavioral source"),
         (re.compile(r"\btable\s*\{", re.I), 3.0, "TABLE{…}=(…) source"),
+        (re.compile(r"\btable\s*=\s*\{", re.I), 3.0, "TABLE={…}(…) source"),
         (re.compile(r"^\s*\.func\b", re.I | re.M), 2.0, ".func"),
         (re.compile(r"^\s*\.(protect|prot)\b", re.I | re.M), 5.0, ".PROTECT (encrypted block)"),
         (re.compile(r"\blaplace\b", re.I), 2.0, "LAPLACE source"),
